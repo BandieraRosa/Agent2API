@@ -1224,6 +1224,9 @@ pub fn gateway_router(state: ServerState) -> Router {
 
     let open = Router::new()
         .route("/v1/models", get(api::chat::list_models))
+        // 各 provider 的剩余额度概览（DSH 额度圆环插件读取）。只读内存快照，
+        // 不触发上游查询；带 Key 时按 KeyScope 过滤，无条件带 CORS。
+        .route("/v1/quota", get(api::quota::quota))
         .route("/v1beta/models", get(api::gemini::list_models))
         .route("/v1/images/files/{id}", get(api::images::download))
         // Ollama 兼容探针与模型元数据接口（免鉴权只读，带 Key 时按 KeyScope 过滤，与 /v1/models 同口径）
@@ -1524,7 +1527,7 @@ fn panel_boot_redirect(request: &Request) -> Option<Response> {
 
 /// 写入三个 CORS 头 + 一个 Private Network Access 许可（值固定，不会失败；
 /// 失败时静默跳过而不是 panic）
-fn attach_cors(headers: &mut axum::http::HeaderMap) {
+pub(crate) fn attach_cors(headers: &mut axum::http::HeaderMap) {
     if let Ok(value) = HeaderValue::from_str("*") {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
     }
