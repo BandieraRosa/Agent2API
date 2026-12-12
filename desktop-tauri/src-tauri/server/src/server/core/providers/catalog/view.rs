@@ -55,6 +55,23 @@ fn advertised_names(
     names
 }
 
+/// 模型显示名 = 对外名 + 费用倍率后缀（`Kimi-K3.1-Pro·x1`）。
+///
+/// 上游 `credits` 写法不统一，实测三类：
+///   `x1 credits` / `x0.8 credits` —— 带 ` credits` 后缀
+///   `x0.29` / `x0.06`             —— 纯倍率
+///   ``（空串）/ 缺失              —— 该家没有报价（自定义家、生图模型等）
+/// 因此这里只取以 `x`/`X` 开头的首个 token，其余一律不加后缀 ——
+/// 宁可少显示，也不要在模型名后面挂一个 `·` 空壳。
+fn model_display_name(name: &str, credits: Option<&Value>) -> String {
+    let raw = credits.and_then(Value::as_str).unwrap_or("").trim();
+    let token = raw.split_whitespace().next().unwrap_or("");
+    let is_multiplier = token.len() > 1
+        && (token.starts_with('x') || token.starts_with('X'))
+        && token[1..].chars().all(|c| c.is_ascii_digit() || c == '.');
+    if is_multiplier { format!("{name}·{token}") } else { name.to_string() }
+}
+
 /// 先在各提供商内判断绑定，再按对外名去重；不能先合并上游 ID 再拼别名，
 /// 否则某家关闭的映射会借另一家的同名上游重新出现在列表中。
 fn public_builtin_items(active: &[(String, Vec<Value>)]) -> Vec<(String, Value)> {
@@ -90,18 +107,37 @@ fn public_builtin_items(active: &[(String, Vec<Value>)]) -> Vec<(String, Value)>
                 continue;
             }
             claimed.insert(name.to_lowercase(), result.len());
+            // `credits` 由 list_item_with_owner 放进 item，这里先取出，
+            // 避免下面 as_object_mut() 的可变借用与它冲突。
+            let credits = item.get("credits").cloned();
             if let Some(object) = item.as_object_mut() {
                 object.insert("id".to_string(), Value::String(name.clone()));
                 if !name.eq_ignore_ascii_case(&wire.model) {
-                    object.insert("name".to_string(), Value::String(name));
+                    object.insert("name".to_string(), Value::String(name.clone()));
                     object.insert("is_default".to_string(), Value::Bool(false));
                 } else if object
                     .get("name")
                     .and_then(Value::as_str)
                     .is_some_and(|display| display == wire.model && display != name)
                 {
-                    object.insert("name".to_string(), Value::String(name));
+                    object.insert("name".to_string(), Value::String(name.clone()));
                 }
+                // 显示名带上该模型在本家的费用倍率（`Kimi-K3.1-Pro·x1`）。
+                //
+                // ── 为什么只改 `name`、不动 `id` ────────────────────────
+                // `id` 是请求侧的主键：客户端拿它回填 `model` 字段，网关按它查
+                // 承载家（`forwarding_providers`）、判 Key 白名单、判启停。
+                // 一旦把倍率拼进 `id`，这三条全部落空（查不到上游真名 -> 404）。
+                // `name` 只被展示面消费，所以它才是唯一安全的拼接点。
+                let base = object
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(name.as_str())
+                    .to_string();
+                object.insert(
+                    "name".to_string(),
+                    Value::String(model_display_name(&base, credits.as_ref())),
+                );
             }
             result.push((provider.to_string(), item));
         }
